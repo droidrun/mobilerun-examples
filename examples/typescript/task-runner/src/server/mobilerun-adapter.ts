@@ -62,10 +62,11 @@ export function createMobilerunTaskDeps(sdk: MobilerunSDK): TaskServiceDeps {
     },
     async retrieveDevice(deviceId) {
       const device = await sdk.devices.fromId(deviceId).refresh();
-      return {
-        streamUrl: device.streamUrl,
-        streamToken: device.streamToken,
-      };
+      return { streamUrl: device.streamUrl };
+    },
+    async mintStreamKey(deviceId) {
+      const { key } = await sdk.streamTokens.create({ deviceId });
+      return key;
     },
     stopTask(taskId) {
       return sdk.tasks.fromId(taskId).stop();

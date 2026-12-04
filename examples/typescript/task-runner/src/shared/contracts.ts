@@ -25,7 +25,6 @@ export type RunTaskRequest = z.infer<typeof runTaskRequestSchema>;
 
 const streamFields = {
   streamUrl: z.string().min(1).optional(),
-  streamToken: z.string().min(1).optional(),
 };
 
 export const runTaskResponseSchema = z.object({
@@ -49,6 +48,12 @@ export const taskViewSchema = z.object({
 });
 
 export type TaskView = z.infer<typeof taskViewSchema>;
+
+export const streamKeyResponseSchema = z.object({
+  streamToken: z.string().min(1),
+});
+
+export type StreamKeyResponse = z.infer<typeof streamKeyResponseSchema>;
 
 export const deviceSummarySchema = z.object({
   id: z.string().min(1),

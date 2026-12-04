@@ -5,13 +5,11 @@ import {
   type DeviceSummary,
   type RunTaskRequest,
   type RunTaskResponse,
+  type StreamKeyResponse,
   type TaskStatus,
   type TaskView,
 } from '@/shared/contracts';
-import type {
-  RunSessionStore,
-  StreamCredentials,
-} from './run-session-store';
+import type { RunSessionStore, StreamSession } from './run-session-store';
 
 type TaskRecord = {
   id?: string;
@@ -29,7 +27,6 @@ type DeviceRecord = {
   state?: string;
   type?: string;
   streamUrl?: string | null;
-  streamToken?: string | null;
 };
 
 type RunResult = {
@@ -43,6 +40,7 @@ export interface TaskServiceDeps {
   listDevices: () => Promise<Array<DeviceRecord>>;
   retrieveTask: (taskId: string) => Promise<{ task: TaskRecord }>;
   retrieveDevice: (deviceId: string) => Promise<DeviceRecord>;
+  mintStreamKey: (deviceId: string) => Promise<string>;
   stopTask: (taskId: string) => Promise<CancelTaskResponse>;
 }
 
@@ -50,16 +48,17 @@ export type TaskService = {
   start: (input: RunTaskRequest) => Promise<RunTaskResponse>;
   listDevices: () => Promise<Array<DeviceSummary>>;
   retrieve: (taskId: string) => Promise<TaskView>;
+  streamKey: (taskId: string) => Promise<StreamKeyResponse>;
   cancel: (taskId: string) => Promise<CancelTaskResponse>;
 };
 
-function credentialsFrom(
-  device: DeviceRecord,
-  fallbackUrl?: string | null,
-): StreamCredentials | undefined {
-  const streamUrl = device.streamUrl ?? fallbackUrl;
-  if (!streamUrl || !device.streamToken) return undefined;
-  return { streamUrl, streamToken: device.streamToken };
+export class StreamUnavailableError extends Error {
+  readonly status = 409;
+
+  constructor() {
+    super('The task has no live device stream.');
+    this.name = 'StreamUnavailableError';
+  }
 }
 
 export function createTaskService(
@@ -67,12 +66,14 @@ export function createTaskService(
   sessions: RunSessionStore,
 ): TaskService {
   const warnedDeviceIds = new Set<string>();
-  const resolveCredentials = async (
+  const resolveSession = async (
     deviceId: string,
     fallbackUrl?: string | null,
-  ): Promise<StreamCredentials | undefined> => {
+  ): Promise<StreamSession | undefined> => {
     try {
-      return credentialsFrom(await deps.retrieveDevice(deviceId), fallbackUrl);
+      const device = await deps.retrieveDevice(deviceId);
+      const streamUrl = device.streamUrl ?? fallbackUrl;
+      return streamUrl ? { deviceId, streamUrl } : undefined;
     } catch {
       return undefined;
     }
@@ -81,16 +82,13 @@ export function createTaskService(
   return {
     async start(input) {
       const result = await deps.runTask(input);
-      const credentials = await resolveCredentials(
-        input.deviceId,
-        result.streamUrl,
-      );
-      if (credentials) sessions.set(result.id, credentials);
+      const session = await resolveSession(input.deviceId, result.streamUrl);
+      if (session) sessions.set(result.id, session);
 
       return {
         id: result.id,
         status: result.status,
-        ...(credentials ?? {}),
+        ...(session ? { streamUrl: session.streamUrl } : {}),
       };
     },
 
@@ -119,12 +117,12 @@ export function createTaskService(
         sessions.delete(taskId);
       }
 
-      let credentials = isTerminalStatus(status)
+      let session = isTerminalStatus(status)
         ? undefined
         : sessions.get(taskId);
-      if (!credentials && task.deviceId && !isTerminalStatus(status)) {
-        credentials = await resolveCredentials(task.deviceId);
-        if (credentials) sessions.set(taskId, credentials);
+      if (!session && task.deviceId && !isTerminalStatus(status)) {
+        session = await resolveSession(task.deviceId);
+        if (session) sessions.set(taskId, session);
       }
 
       return {
@@ -134,8 +132,20 @@ export function createTaskService(
         steps: task.steps ?? null,
         output: task.output ?? null,
         finishedAt: task.finishedAt ?? null,
-        ...(credentials ?? {}),
+        ...(session ? { streamUrl: session.streamUrl } : {}),
       };
+    },
+
+    async streamKey(taskId) {
+      const { task } = await deps.retrieveTask(taskId);
+      if (isTerminalStatus(task.status ?? 'created')) {
+        sessions.delete(taskId);
+        throw new StreamUnavailableError();
+      }
+
+      const deviceId = task.deviceId ?? sessions.get(taskId)?.deviceId;
+      if (!deviceId) throw new StreamUnavailableError();
+      return { streamToken: await deps.mintStreamKey(deviceId) };
     },
 
     cancel(taskId) {

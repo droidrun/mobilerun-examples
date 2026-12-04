@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import { taskViewSchema } from '@/shared/contracts';
 import {
   createInitialRunnerState,
   runnerReducer,
@@ -9,7 +10,6 @@ const STARTED_RUN = {
   id: 'task-1',
   status: 'running' as const,
   streamUrl: 'wss://stream.example/device',
-  streamToken: 'short-lived-token',
 };
 
 describe('runner state machine', () => {
@@ -40,7 +40,27 @@ describe('runner state machine', () => {
     expect(recovered.error).toBe('Try again');
     expect(terminal.phase).toBe('terminal');
     expect(terminal.streamUrl).toBe('');
-    expect(terminal.streamToken).toBe('');
+  });
+
+  test('ignores a legacy device token in an old run payload', () => {
+    const legacyPayload = {
+      id: 'task-1',
+      status: 'running',
+      succeeded: null,
+      steps: 1,
+      output: null,
+      finishedAt: null,
+      streamUrl: 'wss://stream.example/device',
+      streamToken: 'legacy-device-token',
+    };
+
+    const state = runnerReducer(createInitialRunnerState(), {
+      type: 'poll-succeeded',
+      task: taskViewSchema.parse(legacyPayload),
+    });
+
+    expect(state.streamUrl).toBe('wss://stream.example/device');
+    expect(JSON.stringify(state)).not.toContain('legacy-device-token');
   });
 
   test('keeps prepared tasks active and cancellable through polling', () => {
