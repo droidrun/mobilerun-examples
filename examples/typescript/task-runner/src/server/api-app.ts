@@ -163,13 +163,14 @@ export function createApiApp({ service }: AppOptions): Hono {
           error.status,
         );
       }
-      console.error('streamTokens.create failed', error);
+      const status = upstreamStatus(error);
+      console.error('stream key failed', { taskId, status });
       return jsonResponse(
         {
           error: 'stream_key_failed',
           message: 'Mobilerun could not issue a stream key.',
         },
-        upstreamStatus(error),
+        status,
       );
     }
   });

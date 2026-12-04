@@ -80,23 +80,7 @@ describe('task service', () => {
     expect(minted).toEqual([]);
   });
 
-  test('returns a narrow task view without SDK-only fields', async () => {
-    const task = await createService().retrieve(TASK_ID);
-
-    expect(task).toEqual({
-      id: TASK_ID,
-      status: 'running',
-      succeeded: null,
-      steps: 3,
-      output: null,
-      finishedAt: null,
-      streamUrl: 'wss://stream.example/device',
-    });
-    expect('userId' in task).toBe(false);
-    expect('trajectory' in task).toBe(false);
-  });
-
-  test('polling never mints and ignores a legacy device token', async () => {
+  test('returns a narrow task view, never mints, and ignores a legacy device token', async () => {
     const minted: Array<string> = [];
     const legacyDevice = {
       streamUrl: 'wss://stream.example/device',
@@ -110,11 +94,21 @@ describe('task service', () => {
       },
     });
 
-    const first = await service.retrieve(TASK_ID);
-    const second = await service.retrieve(TASK_ID);
+    const task = await service.retrieve(TASK_ID);
+    const cachedTask = await service.retrieve(TASK_ID);
 
-    expect(JSON.stringify([first, second])).not.toContain('legacy-device-token');
-    expect('streamToken' in first).toBe(false);
+    expect(task).toEqual({
+      id: TASK_ID,
+      status: 'running',
+      succeeded: null,
+      steps: 3,
+      output: null,
+      finishedAt: null,
+      streamUrl: 'wss://stream.example/device',
+    });
+    expect(cachedTask).toEqual(task);
+    expect('userId' in task).toBe(false);
+    expect('trajectory' in task).toBe(false);
     expect(minted).toEqual([]);
   });
 

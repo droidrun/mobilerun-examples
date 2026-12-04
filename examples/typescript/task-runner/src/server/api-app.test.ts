@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from 'bun:test';
+import { inspect } from 'node:util';
 import { createApiApp } from './api-app';
 import { StreamUnavailableError, type TaskService } from './task-service';
 
@@ -182,11 +183,23 @@ describe('API contracts', () => {
   });
 
   test('maps an upstream mint failure without leaking its detail', async () => {
-    const consoleError = spyOn(console, 'error').mockImplementation(() => {});
+    const sentinel = 'sentinel-credential-0f3a';
+    const upstream = Object.assign(new Error(`upstream detail ${sentinel}`), {
+      status: 404,
+      error: { detail: sentinel },
+      headers: { authorization: sentinel },
+      cause: new Error(sentinel),
+    });
+    const logged: Array<Array<unknown>> = [];
+    const spies = (['error', 'warn', 'info', 'log', 'debug'] as const).map((level) =>
+      spyOn(console, level).mockImplementation((...args: Array<unknown>) => {
+        logged.push(args);
+      }),
+    );
     const app = createApiApp({
       service: createService({
         streamKey: async () => {
-          throw Object.assign(new Error('upstream detail'), { status: 404 });
+          throw upstream;
         },
       }),
     });
@@ -195,15 +208,19 @@ describe('API contracts', () => {
       method: 'POST',
     });
     const body = JSON.stringify(await response.json());
+    const logOutput = inspect(logged, { depth: null, showHidden: true });
+    spies.forEach((spy) => spy.mockRestore());
 
     expect(response.status).toBe(404);
     expect(body).toContain('stream_key_failed');
     expect(body).not.toContain('upstream detail');
-    consoleError.mockRestore();
+    expect(body).not.toContain(sentinel);
+    expect(logged).toEqual([['stream key failed', { taskId: TASK_ID, status: 404 }]]);
+    expect(logOutput).not.toContain(sentinel);
+    expect(logOutput).not.toContain('upstream detail');
   });
 
-  test('polling a run never mints and drops a legacy device token', async () => {
-    let mintCalls = 0;
+  test('polling a run drops a legacy device token', async () => {
     const legacyView = {
       id: TASK_ID,
       status: 'running',
@@ -217,10 +234,6 @@ describe('API contracts', () => {
     const app = createApiApp({
       service: createService({
         retrieve: async () => legacyView as Awaited<ReturnType<TaskService['retrieve']>>,
-        streamKey: async () => {
-          mintCalls += 1;
-          return { streamToken: 'must-not-mint' };
-        },
       }),
     });
 
@@ -230,6 +243,5 @@ describe('API contracts', () => {
     expect(response.status).toBe(200);
     expect(body).toContain('wss://stream.example/device');
     expect(body).not.toContain('legacy-device-token');
-    expect(mintCalls).toBe(0);
   });
 });
