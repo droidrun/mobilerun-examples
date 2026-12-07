@@ -48,18 +48,9 @@ export type TaskService = {
   start: (input: RunTaskRequest) => Promise<RunTaskResponse>;
   listDevices: () => Promise<Array<DeviceSummary>>;
   retrieve: (taskId: string) => Promise<TaskView>;
-  streamKey: (taskId: string) => Promise<StreamKeyResponse>;
+  streamKey: (taskId: string) => Promise<StreamKeyResponse | null>;
   cancel: (taskId: string) => Promise<CancelTaskResponse>;
 };
-
-export class StreamUnavailableError extends Error {
-  readonly status = 409;
-
-  constructor() {
-    super('The task has no live device stream.');
-    this.name = 'StreamUnavailableError';
-  }
-}
 
 export function createTaskService(
   deps: TaskServiceDeps,
@@ -140,11 +131,11 @@ export function createTaskService(
       const { task } = await deps.retrieveTask(taskId);
       if (isTerminalStatus(task.status ?? 'created')) {
         sessions.delete(taskId);
-        throw new StreamUnavailableError();
+        return null;
       }
 
       const deviceId = task.deviceId ?? sessions.get(taskId)?.deviceId;
-      if (!deviceId) throw new StreamUnavailableError();
+      if (!deviceId) return null;
       return { streamToken: await deps.mintStreamKey(deviceId) };
     },
 

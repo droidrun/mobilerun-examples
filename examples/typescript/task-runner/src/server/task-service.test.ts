@@ -6,7 +6,6 @@ import { createMobilerunTaskDeps } from './mobilerun-adapter';
 import { createRunSessionStore } from './run-session-store';
 import {
   createTaskService,
-  StreamUnavailableError,
   type TaskServiceDeps,
 } from './task-service';
 
@@ -227,9 +226,7 @@ describe('task service', () => {
       },
     });
 
-    await expect(service.streamKey(TASK_ID)).rejects.toBeInstanceOf(
-      StreamUnavailableError,
-    );
+    await expect(service.streamKey(TASK_ID)).resolves.toBeNull();
     expect(minted).toEqual([]);
   });
 
@@ -255,9 +252,7 @@ describe('task service', () => {
         sessions,
       );
 
-      await expect(service.streamKey(TASK_ID)).rejects.toBeInstanceOf(
-        StreamUnavailableError,
-      );
+      await expect(service.streamKey(TASK_ID)).resolves.toBeNull();
       expect(minted).toEqual([]);
       expect(sessions.get(TASK_ID)).toBeUndefined();
     },

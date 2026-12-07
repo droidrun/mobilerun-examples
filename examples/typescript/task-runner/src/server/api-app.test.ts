@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { inspect } from 'node:util';
 import { createApiApp } from './api-app';
-import { StreamUnavailableError, type TaskService } from './task-service';
+import type { TaskService } from './task-service';
 
 const TASK_ID = '3c118ac1-b69d-4773-a4c2-ab6f072e7557';
 const DEVICE_ID = '67937442-41bd-4a67-a16e-e1ce86c99568';
@@ -164,9 +164,7 @@ describe('API contracts', () => {
     const consoleError = spyOn(console, 'error').mockImplementation(() => {});
     const app = createApiApp({
       service: createService({
-        streamKey: async () => {
-          throw new StreamUnavailableError();
-        },
+        streamKey: async () => null,
       }),
     });
 

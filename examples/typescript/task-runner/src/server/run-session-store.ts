@@ -45,8 +45,7 @@ export function createRunSessionStore({
         entries.delete(taskId);
         return undefined;
       }
-      const { deviceId, streamUrl } = entry.session;
-      return { deviceId, streamUrl };
+      return entry.session;
     },
     set(taskId, session) {
       pruneExpired();

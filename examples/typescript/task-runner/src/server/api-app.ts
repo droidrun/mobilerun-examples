@@ -8,7 +8,7 @@ import {
   streamKeyResponseSchema,
   taskViewSchema,
 } from '@/shared/contracts';
-import { StreamUnavailableError, type TaskService } from './task-service';
+import type { TaskService } from './task-service';
 
 type AppOptions = {
   service: TaskService | null;
@@ -149,20 +149,18 @@ export function createApiApp({ service }: AppOptions): Hono {
     if (taskId instanceof Response) return taskId;
 
     try {
-      return jsonResponse(
-        streamKeyResponseSchema.parse(await service.streamKey(taskId)),
-        200,
-      );
-    } catch (error) {
-      if (error instanceof StreamUnavailableError) {
+      const key = await service.streamKey(taskId);
+      if (!key) {
         return jsonResponse(
           {
             error: 'stream_unavailable',
             message: 'The task has no live device stream.',
           },
-          error.status,
+          409,
         );
       }
+      return jsonResponse(streamKeyResponseSchema.parse(key), 200);
+    } catch (error) {
       const status = upstreamStatus(error);
       console.error('stream key failed', { taskId, status });
       return jsonResponse(
