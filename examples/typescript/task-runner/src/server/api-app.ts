@@ -5,6 +5,7 @@ import {
   deviceListResponseSchema,
   runTaskRequestSchema,
   runTaskResponseSchema,
+  streamKeyResponseSchema,
   taskViewSchema,
 } from '@/shared/contracts';
 import type { TaskService } from './task-service';
@@ -138,6 +139,36 @@ export function createApiApp({ service }: AppOptions): Hono {
           message: 'Mobilerun could not retrieve the task.',
         },
         upstreamStatus(error),
+      );
+    }
+  });
+
+  app.post('/api/runs/:taskId/stream-key', async (context) => {
+    if (!service) return missingApiKeyResponse();
+    const taskId = parseTaskId(context.req.param('taskId'));
+    if (taskId instanceof Response) return taskId;
+
+    try {
+      const key = await service.streamKey(taskId);
+      if (!key) {
+        return jsonResponse(
+          {
+            error: 'stream_unavailable',
+            message: 'The task has no live device stream.',
+          },
+          409,
+        );
+      }
+      return jsonResponse(streamKeyResponseSchema.parse(key), 200);
+    } catch (error) {
+      const status = upstreamStatus(error);
+      console.error('stream key failed', { taskId, status });
+      return jsonResponse(
+        {
+          error: 'stream_key_failed',
+          message: 'Mobilerun could not issue a stream key.',
+        },
+        status,
       );
     }
   });

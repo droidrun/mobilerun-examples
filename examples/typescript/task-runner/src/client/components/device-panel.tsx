@@ -1,6 +1,7 @@
 import { DeviceStream } from '@mobilerun/react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
+import { taskRunnerApi } from '@/client/api-client';
 import type { RunnerState } from '@/client/runner-machine';
 import { statusLabel } from '@/client/status-label';
 import { DeviceNavigation } from './device-navigation';
@@ -19,6 +20,12 @@ export function DevicePanel({ state }: DevicePanelProps) {
     setConnected(false);
     setHasControl(false);
   }, [state.runId]);
+
+  const { runId } = state;
+  const tokenProvider = useCallback(async () => {
+    if (!runId) throw new Error('No active run to stream.');
+    return taskRunnerApi.streamKey(runId);
+  }, [runId]);
 
   const sendSystemKey = (keycode: 'BACK' | 'HOME' | 'RECENT') => {
     if (navigationEnabled) {
@@ -40,7 +47,7 @@ export function DevicePanel({ state }: DevicePanelProps) {
           <DeviceStream
             ref={deviceStreamRef}
             streamUrl={state.streamUrl}
-            streamToken={state.streamToken}
+            tokenProvider={tokenProvider}
             hasControl={hasControl}
             onHasControlChange={setHasControl}
             onConnectionStateChange={setConnected}

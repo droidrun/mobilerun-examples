@@ -22,7 +22,6 @@ export type RunnerState = {
   status: TaskStatus | null;
   task: TaskView | null;
   streamUrl: string;
-  streamToken: string;
   error: string | null;
 };
 
@@ -43,7 +42,6 @@ export function createInitialRunnerState(): RunnerState {
     status: null,
     task: null,
     streamUrl: '',
-    streamToken: '',
     error: null,
   };
 }
@@ -63,7 +61,6 @@ export function runnerReducer(
         runId: action.run.id,
         status: action.run.status,
         streamUrl: startedTerminal ? '' : (action.run.streamUrl ?? ''),
-        streamToken: startedTerminal ? '' : (action.run.streamToken ?? ''),
       };
     case 'start-failed':
       return {
@@ -85,9 +82,6 @@ export function runnerReducer(
         streamUrl: terminal
           ? ''
           : (action.task.streamUrl ?? state.streamUrl),
-        streamToken: terminal
-          ? ''
-          : (action.task.streamToken ?? state.streamToken),
         error: null,
       };
     case 'poll-failed':

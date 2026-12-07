@@ -1,6 +1,6 @@
 ---
 name: mobilerun-task-runner
-description: Build, run, test, or troubleshoot TypeScript task runners that start Mobilerun tasks server-side and render a live device stream with @mobilerun/react. Use for device selection, device.run/task.refresh/task.stop flows, short-lived stream credentials, serial polling, cancellation, or the bundled Bun and React task-runner example. Do not use for Python webhook receivers, workflow triggers or actions, or direct browser-side Mobilerun API calls.
+description: Build, run, test, or troubleshoot TypeScript task runners that start Mobilerun tasks server-side and render a live device stream with @mobilerun/react. Use for device selection, device.run/task.refresh/task.stop flows, per-connection stream keys, serial polling, cancellation, or the bundled Bun and React task-runner example. Do not use for Python webhook receivers, workflow triggers or actions, or direct browser-side Mobilerun API calls.
 ---
 
 # Mobilerun task runner
@@ -25,8 +25,9 @@ task lifecycle when adapting it.
    behind a server adapter. Keep validation and public response
    schemas independent from SDK response types.
 4. Implement the run lifecycle: list eligible devices, start a task, expose
-   scoped stream credentials, poll task status serially, stop on request, and
-   remove credentials after a terminal state.
+   the task's stream URL, mint a stream key per viewer connection, poll task
+   status serially, stop on request, and forget the task after a terminal
+   state.
 5. For offline work, run tests, typechecking, and the production build. Do not
    start a real task.
 6. Only when the user explicitly requests live verification, use a valid key
@@ -45,10 +46,13 @@ task lifecycle when adapting it.
 - Return only the fields the UI needs. Convert upstream failures to stable,
   non-secret error responses; log enough server-side context to diagnose them
   without logging credentials.
-- Treat `streamUrl` and `streamToken` as short-lived credentials. Store them in
-  a bounded, expiring server-side cache keyed by task ID, refresh them from the
-  task's device when necessary, and delete them for completed, failed, or
-  cancelled tasks.
+- Mint a fresh stream key for every viewer connection with
+  `sdk.streamTokens.create` behind a task-bound server route. Resolve the
+  device from the task on the server; never trust a browser-supplied device ID.
+  Give the browser a `tokenProvider` that calls that route. Never mint while
+  polling or listing, never cache a key, and refuse completed, failed, or
+  cancelled tasks. The server cache holds only the task-to-device association
+  and `streamUrl`.
 - Poll with one request at a time. Abort requests on reset or unmount, apply a
   timeout, back off after errors, and keep an active task cancellable when a
   poll fails.
@@ -64,8 +68,9 @@ Preserve the example's responsibility split:
   options;
 - `src/server/task-service.ts`: SDK-independent orchestration and narrow task
   views;
-- `src/server/run-session-store.ts`: bounded stream-credential lifetime;
-- `src/server/api-app.ts`: validation, safe HTTP responses, and route surface;
+- `src/server/run-session-store.ts`: bounded task-to-device association lifetime;
+- `src/server/api-app.ts`: validation, safe HTTP responses, the task-bound
+  stream-key route, and route surface;
 - `src/shared/contracts.ts`: schemas shared across the trust boundary;
 - `src/client/api-client.ts`: same-origin HTTP transport;
 - `src/client/runner-machine.ts` and `use-task-runner.ts`: deterministic UI

@@ -4,6 +4,7 @@ import {
   cancelTaskResponseSchema,
   deviceListResponseSchema,
   runTaskResponseSchema,
+  streamKeyResponseSchema,
   taskViewSchema,
   type CancelTaskResponse,
   type DeviceSummary,
@@ -81,6 +82,20 @@ export const taskRunnerApi = {
         signal,
       },
     );
+  },
+
+  async streamKey(taskId: string, signal?: AbortSignal): Promise<string> {
+    const response = await request(
+      `/api/runs/${encodeURIComponent(taskId)}/stream-key`,
+      streamKeyResponseSchema,
+      {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        cache: 'no-store',
+        signal,
+      },
+    );
+    return response.streamToken;
   },
 
   cancel(taskId: string, signal?: AbortSignal): Promise<CancelTaskResponse> {

@@ -9,7 +9,6 @@ const STARTED_RUN = {
   id: 'task-1',
   status: 'running' as const,
   streamUrl: 'wss://stream.example/device',
-  streamToken: 'short-lived-token',
 };
 
 describe('runner state machine', () => {
@@ -40,7 +39,6 @@ describe('runner state machine', () => {
     expect(recovered.error).toBe('Try again');
     expect(terminal.phase).toBe('terminal');
     expect(terminal.streamUrl).toBe('');
-    expect(terminal.streamToken).toBe('');
   });
 
   test('keeps prepared tasks active and cancellable through polling', () => {

@@ -12,8 +12,8 @@
     "check": "bun test && bun run typecheck && bun run build"
   },
   "dependencies": {
-    "@mobilerun/react": "^0.3.0",
-    "@mobilerun/sdk": "^6.2.1",
+    "@mobilerun/react": "^0.4.0",
+    "@mobilerun/sdk": "^6.3.0",
     "hono": "^4.12.27",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
