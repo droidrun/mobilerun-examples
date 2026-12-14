@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { createRunSessionStore } from './run-session-store';
 
 const BINDING = {
+  bindingId: 'binding-1',
   streamUrl: 'wss://stream.example/device',
   deviceId: '67937442-41bd-4a67-a16e-e1ce86c99568',
 };

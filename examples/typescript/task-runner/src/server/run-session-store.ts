@@ -1,4 +1,5 @@
 export type RunBinding = {
+  bindingId: string;
   deviceId: string;
   streamUrl?: string;
 };

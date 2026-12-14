@@ -72,18 +72,21 @@ export function createTaskService(
     }
   };
 
+  const currentBinding = (taskId: string, task: TaskRecord): RunBinding | undefined => {
+    const binding = sessions.get(taskId);
+    if (binding && (isTerminalStatus(task.status ?? 'created') || task.deviceId !== binding.deviceId)) {
+      sessions.delete(taskId);
+      return undefined;
+    }
+    return binding;
+  };
+
   const liveBinding = async (taskId: string): Promise<RunBinding> => {
     const binding = sessions.get(taskId);
     if (!binding) throw streamUnavailable();
     const { task } = await deps.retrieveTask(taskId);
-    if (
-      sessions.get(taskId) !== binding ||
-      task.deviceId !== binding.deviceId ||
-      !task.status || isTerminalStatus(task.status)
-    ) {
-      sessions.delete(taskId);
-      throw streamUnavailable();
-    }
+    if (sessions.get(taskId)?.bindingId !== binding.bindingId) throw streamUnavailable();
+    if (!currentBinding(taskId, task)) throw streamUnavailable();
     return binding;
   };
 
@@ -93,15 +96,16 @@ export function createTaskService(
       if (isTerminalStatus(result.status)) {
         return { id: result.id, status: result.status };
       }
-      const binding: RunBinding = { deviceId: input.deviceId };
+      const binding: RunBinding = { bindingId: crypto.randomUUID(), deviceId: input.deviceId };
       sessions.set(result.id, binding);
       const streamUrl = await resolveUrl(input.deviceId);
-      if (sessions.get(result.id) === binding) binding.streamUrl = streamUrl;
+      const isCurrent = sessions.get(result.id)?.bindingId === binding.bindingId;
+      if (isCurrent) sessions.set(result.id, { ...binding, streamUrl });
 
       return {
         id: result.id,
         status: result.status,
-        ...(sessions.get(result.id) === binding && streamUrl ? { streamUrl } : {}),
+        ...(isCurrent && streamUrl ? { streamUrl } : {}),
       };
     },
 
@@ -126,18 +130,11 @@ export function createTaskService(
       const { task } = await deps.retrieveTask(taskId);
       const status = task.status ?? 'created';
 
-      if (isTerminalStatus(status)) {
-        sessions.delete(taskId);
-      }
-
-      let binding = sessions.get(taskId);
-      if (binding && binding.deviceId !== task.deviceId) {
-        sessions.delete(taskId);
-        binding = undefined;
-      }
+      let binding = currentBinding(taskId, task);
       if (binding && !binding.streamUrl) {
         const streamUrl = await resolveUrl(binding.deviceId);
-        if (sessions.get(taskId) === binding) binding.streamUrl = streamUrl;
+        binding = { ...binding, streamUrl };
+        if (sessions.get(taskId)?.bindingId === binding.bindingId) sessions.set(taskId, binding);
       }
 
       return {
@@ -147,7 +144,7 @@ export function createTaskService(
         steps: task.steps ?? null,
         output: task.output ?? null,
         finishedAt: task.finishedAt ?? null,
-        ...(binding && sessions.get(taskId) === binding && binding.streamUrl
+        ...(binding && sessions.get(taskId)?.bindingId === binding.bindingId && binding.streamUrl
           ? { streamUrl: binding.streamUrl }
           : {}),
       };
@@ -155,17 +152,22 @@ export function createTaskService(
 
     async mintStreamKey(taskId) {
       const binding = await liveBinding(taskId);
-      if (sessions.get(taskId) !== binding) throw streamUnavailable();
       const result = await deps.mintStreamKey(binding.deviceId);
-      if ((await liveBinding(taskId)) !== binding || !result.key.trim()) {
+      if ((await liveBinding(taskId)).bindingId !== binding.bindingId || !result.key.trim()) {
         throw streamUnavailable();
       }
       return { key: result.key };
     },
 
-    cancel(taskId) {
+    async cancel(taskId) {
+      const binding = sessions.get(taskId);
       sessions.delete(taskId);
-      return deps.stopTask(taskId);
+      try {
+        return await deps.stopTask(taskId);
+      } catch (error) {
+        if (binding && !sessions.get(taskId)) sessions.set(taskId, binding);
+        throw error;
+      }
     },
   };
 }

@@ -2,7 +2,7 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import type { DeviceRetrieveResponse } from '@mobilerun/sdk/resources/devices/devices';
 import type { TaskGetStatusResponse, TaskRunResponse } from '@mobilerun/sdk/resources/tasks/tasks';
 import { taskStatusSchema } from '@/shared/contracts';
-import { createRunSessionStore } from './run-session-store';
+import { createRunSessionStore, type RunSessionStore } from './run-session-store';
 import {
   createTaskService,
   type TaskServiceDeps,
@@ -97,7 +97,7 @@ describe('task service', () => {
   test('passes cancellation to the SDK adapter', async () => {
     const cancelled: Array<string> = [];
     const sessions = createRunSessionStore();
-    sessions.set(TASK_ID, { deviceId: DEVICE_ID });
+    sessions.set(TASK_ID, { bindingId: 'binding-1', deviceId: DEVICE_ID });
     const service = createTaskService(createDeps({
       stopTask: async (taskId) => {
         cancelled.push(taskId);
@@ -108,6 +108,44 @@ describe('task service', () => {
     await expect(service.cancel(TASK_ID)).resolves.toEqual({ cancelled: true });
     expect(cancelled).toEqual([TASK_ID]);
     expect(sessions.get(TASK_ID)).toBeUndefined();
+  });
+
+  test('mints with a copying store but refuses a replaced binding', async () => {
+    const backing = createRunSessionStore();
+    const sessions: RunSessionStore = {
+      ...backing,
+      get: (taskId) => structuredClone(backing.get(taskId)),
+    };
+    const mintStarted = Promise.withResolvers<void>();
+    const mintResult = Promise.withResolvers<{ key: string }>();
+    const service = createTaskService(createDeps(), sessions);
+    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+    expect(sessions.get(TASK_ID)?.streamUrl).toBe('wss://stream.example/device');
+    expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
+
+    const pendingService = createTaskService(createDeps({
+      mintStreamKey: () => { mintStarted.resolve(); return mintResult.promise; },
+    }), sessions);
+    const pending = pendingService.mintStreamKey(TASK_ID);
+    await mintStarted.promise;
+    const replacement = { bindingId: 'replacement', deviceId: DEVICE_ID };
+    sessions.set(TASK_ID, replacement);
+    mintResult.resolve({ key: 'stale-key' });
+    await expect(pending).rejects.toThrow('Start a new local run');
+    expect(sessions.get(TASK_ID)).toEqual(replacement);
+  });
+
+  test('restores a binding after cancellation fails so mint can retry', async () => {
+    const sessions = createRunSessionStore();
+    const stopError = new Error('Stop temporarily unavailable');
+    const service = createTaskService(createDeps({
+      stopTask: async () => { throw stopError; },
+    }), sessions);
+    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+    const binding = sessions.get(TASK_ID);
+    await expect(service.cancel(TASK_ID)).rejects.toBe(stopError);
+    expect(sessions.get(TASK_ID)).toEqual(binding);
+    expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
   });
 
   test('parses every SDK task status and rejects unsupported statuses', () => {
@@ -184,12 +222,11 @@ describe('task service', () => {
     expect(await Promise.all([service.mintStreamKey(TASK_ID), service.mintStreamKey(TASK_ID)]))
       .toEqual([{ key: 'fresh-1' }, { key: 'fresh-2' }]);
     expect(devices).toEqual([DEVICE_ID, DEVICE_ID]);
-    expect(sessions.get(TASK_ID)).toEqual({ deviceId: DEVICE_ID, streamUrl: 'wss://stream.example/device' });
+    expect(sessions.get(TASK_ID)).toEqual({ bindingId: expect.any(String), deviceId: DEVICE_ID, streamUrl: 'wss://stream.example/device' });
   });
 
   test.each([
     { label: 'terminal', task: { deviceId: DEVICE_ID, status: 'completed' as const } },
-    { label: 'missing status', task: { deviceId: DEVICE_ID } },
     { label: 'mismatched device', task: { deviceId: '4fc4bc67-8d14-4d24-8727-ff9b1df09cb2', status: 'running' as const } },
   ])('refuses $label runs before minting and removes their binding', async ({ task }) => {
     const minted: string[] = [];
