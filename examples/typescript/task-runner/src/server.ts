@@ -12,13 +12,14 @@ const service = config.apiKey
       createMobilerunTaskDeps(
         new MobilerunSDK({
           apiKey: config.apiKey,
+          logLevel: 'off',
           ...(config.apiUrl ? { baseURL: config.apiUrl } : {}),
         }),
       ),
       createRunSessionStore(),
     )
   : null;
-const app = createApiApp({ service });
+const app = createApiApp({ service, port: config.port });
 
 if (!service) {
   console.warn(

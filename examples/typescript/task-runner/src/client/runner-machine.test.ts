@@ -9,10 +9,21 @@ const STARTED_RUN = {
   id: 'task-1',
   status: 'running' as const,
   streamUrl: 'wss://stream.example/device',
-  streamToken: 'short-lived-token',
 };
 
 describe('runner state machine', () => {
+  test('ignores historical credentials in start and poll responses', () => {
+    // Literal old response shape: old bundles and API responses may still carry it.
+    const oldRun = { id: 'task-1', status: 'running' as const, streamUrl: 'wss://stream.example/device', streamToken: 'obsolete' };
+    const active = runnerReducer(createInitialRunnerState(), { type: 'start-succeeded', run: oldRun });
+    const polled = runnerReducer(active, { type: 'poll-succeeded', task: {
+      ...oldRun, succeeded: null, steps: 1, output: null, finishedAt: null,
+    } });
+    expect(active).not.toHaveProperty('streamToken');
+    expect(polled).not.toHaveProperty('streamToken');
+    expect(polled.streamUrl).toBe('wss://stream.example/device');
+  });
+
   test('moves through start, cancel failure, and terminal polling', () => {
     const active = runnerReducer(createInitialRunnerState(), {
       type: 'start-succeeded',
@@ -40,7 +51,6 @@ describe('runner state machine', () => {
     expect(recovered.error).toBe('Try again');
     expect(terminal.phase).toBe('terminal');
     expect(terminal.streamUrl).toBe('');
-    expect(terminal.streamToken).toBe('');
   });
 
   test('keeps prepared tasks active and cancellable through polling', () => {

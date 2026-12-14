@@ -1,16 +1,16 @@
-export type StreamCredentials = {
-  streamUrl: string;
-  streamToken: string;
+export type RunBinding = {
+  deviceId: string;
+  streamUrl?: string;
 };
 
 export interface RunSessionStore {
-  get: (taskId: string) => StreamCredentials | undefined;
-  set: (taskId: string, credentials: StreamCredentials) => void;
+  get: (taskId: string) => RunBinding | undefined;
+  set: (taskId: string, binding: RunBinding) => void;
   delete: (taskId: string) => void;
 }
 
-type StoredCredentials = {
-  credentials: StreamCredentials;
+type StoredBinding = {
+  binding: RunBinding;
   expiresAt: number;
 };
 
@@ -28,7 +28,7 @@ export function createRunSessionStore({
   maxEntries = DEFAULT_MAX_ENTRIES,
   now = Date.now,
 }: RunSessionStoreOptions = {}): RunSessionStore {
-  const entries = new Map<string, StoredCredentials>();
+  const entries = new Map<string, StoredBinding>();
 
   const pruneExpired = () => {
     const currentTime = now();
@@ -45,16 +45,16 @@ export function createRunSessionStore({
         entries.delete(taskId);
         return undefined;
       }
-      return entry.credentials;
+      return entry.binding;
     },
-    set(taskId, credentials) {
+    set(taskId, binding) {
       pruneExpired();
       if (!entries.has(taskId) && entries.size >= maxEntries) {
         const oldestTaskId = entries.keys().next().value;
         if (oldestTaskId) entries.delete(oldestTaskId);
       }
       entries.set(taskId, {
-        credentials,
+        binding,
         expiresAt: now() + ttlMs,
       });
     },
