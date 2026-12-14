@@ -60,9 +60,14 @@ describe('API contracts', () => {
       .toEqual(['no-store', 'no-store', 'no-store', 'no-store', 'no-store', 'no-store']);
   });
 
-  test.each(['localhost:3000', '127.0.0.1:3000', '[::1]:3000'])('mints for a same-origin request at %s', async (host) => {
+  test.each([
+    { host: 'localhost:3000', port: 3000 },
+    { host: '127.0.0.1:3000', port: 3000 },
+    { host: '[::1]:3000', port: 3000 },
+    { host: 'localhost:4000', port: 4000 },
+  ])('mints for a same-origin request at $host', async ({ host, port }) => {
     const tasks: string[] = [];
-    const app = createApiApp({ service: createService({ mintStreamKey: async (id) => {
+    const app = createApiApp({ port, service: createService({ mintStreamKey: async (id) => {
       tasks.push(id);
       return { key: 'fresh-key', keyId: 'private-id', expiresAt: '2026-12-14T12:00:00Z' };
     } }) });
@@ -75,16 +80,34 @@ describe('API contracts', () => {
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
-  test('does not accept a browser device override', async () => {
+  test('ignores a browser device override', async () => {
     const tasks: string[] = [];
     const app = createApiApp({ service: createService({ mintStreamKey: async (id) => {
-      tasks.push(id); return { key: 'must-not-mint' };
+      tasks.push(id); return { key: 'fresh-key' };
     } }) });
     const response = await localRequest(app, `/api/runs/${TASK_ID}/stream-key`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: DEVICE_ID }),
+      method: 'POST', headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId: DEVICE_ID }),
     });
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ key: 'fresh-key' });
+    expect(tasks).toEqual([TASK_ID]);
+  });
+
+  test.each([
+    { label: 'missing Origin', headers: new Headers({ 'Content-Type': 'application/json' }), status: 403 },
+    { label: 'non-JSON Content-Type', headers: new Headers({ Origin: 'http://localhost:3000', 'Content-Type': 'text/plain' }), status: 400 },
+  ])('refuses mint with $label', async ({ headers, status }) => {
+    const tasks: string[] = [];
+    const app = createApiApp({ service: createService({ mintStreamKey: async (id) => {
+      tasks.push(id);
+      return { key: 'must-not-mint' };
+    } }) });
+    const response = await localRequest(app, `/api/runs/${TASK_ID}/stream-key`, {
+      method: 'POST', headers, body: '{}',
+    });
+    expect(response.status).toBe(status);
     expect(tasks).toEqual([]);
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
   test.each([401, 403, 409, 422, 503])('sanitizes mint errors and logs only status %s', async (status) => {
@@ -94,7 +117,7 @@ describe('API contracts', () => {
         throw Object.assign(new Error('private upstream body'), { status });
       } }) });
       const response = await localRequest(app, `/api/runs/${TASK_ID}/stream-key`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+        method: 'POST', headers: { Origin: 'http://localhost:3000', 'Content-Type': 'application/json' }, body: '{}',
       });
       expect(response.status).toBe(status);
       expect(await response.json()).toEqual({

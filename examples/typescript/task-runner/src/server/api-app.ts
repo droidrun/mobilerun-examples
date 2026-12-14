@@ -66,11 +66,9 @@ export function createApiApp({ service, port = 3_000 }: AppOptions): Hono {
     const host = context.req.header('Host');
     const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
     const origin = context.req.header('Origin');
-    if (
-      host === undefined ||
-      !allowedHosts.includes(host) ||
-      (origin !== undefined && origin !== `http://${host}`)
-    ) {
+    const isLoopbackHost = host !== undefined && allowedHosts.includes(host);
+    const isSameOrigin = origin === undefined || origin === `http://${host}`;
+    if (!isLoopbackHost || !isSameOrigin) {
       return jsonResponse({ error: 'forbidden', message: 'Local requests only.' }, 403);
     }
     await next();
@@ -163,12 +161,11 @@ export function createApiApp({ service, port = 3_000 }: AppOptions): Hono {
     if (!service) return missingApiKeyResponse();
     const taskId = parseTaskId(context.req.param('taskId'));
     if (taskId instanceof Response) return taskId;
-    const body = await context.req.json().catch(() => null);
-    if (
-      !context.req.header('Content-Type')?.startsWith('application/json') ||
-      !z.object({}).strict().safeParse(body).success
-    ) {
-      return jsonResponse({ error: 'invalid_request', message: 'Provide an empty JSON object.' }, 400);
+    if (!context.req.header('Origin')) {
+      return jsonResponse({ error: 'forbidden', message: 'Local requests only.' }, 403);
+    }
+    if (!context.req.header('Content-Type')?.startsWith('application/json')) {
+      return jsonResponse({ error: 'invalid_request', message: 'Use JSON Content-Type.' }, 400);
     }
     try {
       return jsonResponse(

@@ -110,22 +110,26 @@ describe('task service', () => {
     expect(sessions.get(TASK_ID)).toBeUndefined();
   });
 
-  test('mints with a copying store but refuses a replaced binding', async () => {
+  test('mints with a copying store', async () => {
     const backing = createRunSessionStore();
     const sessions: RunSessionStore = {
       ...backing,
       get: (taskId) => structuredClone(backing.get(taskId)),
     };
-    const mintStarted = Promise.withResolvers<void>();
-    const mintResult = Promise.withResolvers<{ key: string }>();
     const service = createTaskService(createDeps(), sessions);
     await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
     expect(sessions.get(TASK_ID)?.streamUrl).toBe('wss://stream.example/device');
     expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
+  });
 
+  test('refuses a binding replaced during mint', async () => {
+    const sessions = createRunSessionStore();
+    const mintStarted = Promise.withResolvers<void>();
+    const mintResult = Promise.withResolvers<{ key: string }>();
     const pendingService = createTaskService(createDeps({
       mintStreamKey: () => { mintStarted.resolve(); return mintResult.promise; },
     }), sessions);
+    await pendingService.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
     const pending = pendingService.mintStreamKey(TASK_ID);
     await mintStarted.promise;
     const replacement = { bindingId: 'replacement', deviceId: DEVICE_ID };
@@ -165,6 +169,7 @@ describe('task service', () => {
     }
     expect(taskStatusSchema.safeParse('paused').success).toBe(false);
   });
+
   test.each([
     { label: 'new', device: { streamUrl: 'wss://stream.example/device' } satisfies Pick<DeviceRetrieveResponse, 'streamUrl'>, run: { id: TASK_ID, status: 'created' as const } satisfies TaskRunResponse },
     // Historical API responses: both deprecated fields must be ignored.
@@ -185,7 +190,7 @@ describe('task service', () => {
     expect(minted).toEqual([]);
   });
 
-  test('refreshes delayed metadata only for the locally selected device', async () => {
+  test('refreshes delayed device metadata after a temporary failure', async () => {
     let lookup = async (): Promise<Pick<DeviceRetrieveResponse, 'streamUrl'>> => {
       throw new Error('Device metadata is temporarily unavailable');
     };
@@ -252,6 +257,21 @@ describe('task service', () => {
     expect(sessions.get(TASK_ID)).toBeUndefined();
   });
 
+  test('polls without a device URL expire at the original binding deadline', async () => {
+    let now = 0;
+    const sessions = createRunSessionStore({ ttlMs: 100, now: () => now });
+    const service = createTaskService(createDeps({ retrieveDevice: async () => ({}) }), sessions);
+    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+    now = 50;
+    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
+    now = 99;
+    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
+    now = 100;
+    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
+    expect(sessions.get(TASK_ID)).toBeUndefined();
+    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow('Start a new local run');
+  });
+
   test('expired bindings stay expired through polls and require a new run', async () => {
     let now = 0;
     const service = createTaskService(createDeps(), createRunSessionStore({ ttlMs: 100, now: () => now }));
@@ -282,7 +302,7 @@ describe('task service', () => {
     };
     await end[ending]();
     minted.resolve({ key: 'late-key' });
-    await expect(pending).rejects.toThrow();
+    await expect(pending).rejects.toThrow('Start a new local run');
   });
 
   test('rejects blank keys instead of exposing credentials', async () => {

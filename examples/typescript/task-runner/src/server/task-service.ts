@@ -72,6 +72,18 @@ export function createTaskService(
     }
   };
 
+  const isCurrent = (taskId: string, binding: RunBinding): boolean =>
+    sessions.get(taskId)?.bindingId === binding.bindingId;
+
+  const attachStreamUrl = async (taskId: string, binding: RunBinding): Promise<RunBinding> => {
+    const streamUrl = await resolveUrl(binding.deviceId);
+    if (streamUrl && isCurrent(taskId, binding)) {
+      binding = { ...binding, streamUrl };
+      sessions.set(taskId, binding);
+    }
+    return binding;
+  };
+
   const currentBinding = (taskId: string, task: TaskRecord): RunBinding | undefined => {
     const binding = sessions.get(taskId);
     if (binding && (isTerminalStatus(task.status ?? 'created') || task.deviceId !== binding.deviceId)) {
@@ -85,7 +97,7 @@ export function createTaskService(
     const binding = sessions.get(taskId);
     if (!binding) throw streamUnavailable();
     const { task } = await deps.retrieveTask(taskId);
-    if (sessions.get(taskId)?.bindingId !== binding.bindingId) throw streamUnavailable();
+    if (!isCurrent(taskId, binding)) throw streamUnavailable();
     if (!currentBinding(taskId, task)) throw streamUnavailable();
     return binding;
   };
@@ -96,16 +108,14 @@ export function createTaskService(
       if (isTerminalStatus(result.status)) {
         return { id: result.id, status: result.status };
       }
-      const binding: RunBinding = { bindingId: crypto.randomUUID(), deviceId: input.deviceId };
+      let binding: RunBinding = { bindingId: crypto.randomUUID(), deviceId: input.deviceId };
       sessions.set(result.id, binding);
-      const streamUrl = await resolveUrl(input.deviceId);
-      const isCurrent = sessions.get(result.id)?.bindingId === binding.bindingId;
-      if (isCurrent) sessions.set(result.id, { ...binding, streamUrl });
+      binding = await attachStreamUrl(result.id, binding);
 
       return {
         id: result.id,
         status: result.status,
-        ...(isCurrent && streamUrl ? { streamUrl } : {}),
+        ...(isCurrent(result.id, binding) && binding.streamUrl ? { streamUrl: binding.streamUrl } : {}),
       };
     },
 
@@ -132,9 +142,7 @@ export function createTaskService(
 
       let binding = currentBinding(taskId, task);
       if (binding && !binding.streamUrl) {
-        const streamUrl = await resolveUrl(binding.deviceId);
-        binding = { ...binding, streamUrl };
-        if (sessions.get(taskId)?.bindingId === binding.bindingId) sessions.set(taskId, binding);
+        binding = await attachStreamUrl(taskId, binding);
       }
 
       return {
@@ -144,7 +152,7 @@ export function createTaskService(
         steps: task.steps ?? null,
         output: task.output ?? null,
         finishedAt: task.finishedAt ?? null,
-        ...(binding && sessions.get(taskId)?.bindingId === binding.bindingId && binding.streamUrl
+        ...(binding && isCurrent(taskId, binding) && binding.streamUrl
           ? { streamUrl: binding.streamUrl }
           : {}),
       };
