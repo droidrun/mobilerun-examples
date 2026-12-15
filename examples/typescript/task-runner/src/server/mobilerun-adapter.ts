@@ -31,10 +31,6 @@ export function createMobilerunTaskDeps(sdk: MobilerunSDK): TaskServiceDeps {
       return {
         id: task.id,
         status: taskStatusSchema.parse(task.status),
-        streamUrl:
-          task.info && 'streamUrl' in task.info
-            ? task.info.streamUrl
-            : undefined,
       };
     },
     async listDevices() {
@@ -64,8 +60,14 @@ export function createMobilerunTaskDeps(sdk: MobilerunSDK): TaskServiceDeps {
       const device = await sdk.devices.fromId(deviceId).refresh();
       return {
         streamUrl: device.streamUrl,
-        streamToken: device.streamToken,
       };
+    },
+    async mintStreamKey(deviceId) {
+      const { key } = await sdk.streamTokens.create(
+        { deviceId, ttlSeconds: 120 },
+        { maxRetries: 0, timeout: 10_000 },
+      );
+      return { key };
     },
     stopTask(taskId) {
       return sdk.tasks.fromId(taskId).stop();

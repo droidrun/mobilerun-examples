@@ -8,18 +8,18 @@ The Mobilerun API key never reaches the browser:
 ```text
 browser ──same-origin HTTP──▶ Bun + Hono ──@mobilerun/sdk──▶ Mobilerun API
    │
-   └────@mobilerun/react + short-lived token───────────────▶ device stream
+   └────@mobilerun/react + single-use key─────────────────▶ device stream
 ```
 
 ## What it demonstrates
 
 - starting a task with `device.run()` on a `MobilerunSDK` device handle;
 - listing available devices and selecting one for the task;
-- resolving `streamUrl` and `streamToken` from the selected device;
+- resolving `streamUrl` from the selected device, ignoring deprecated credential fields;
 - polling a narrow server endpoint for task status and structured output;
 - cancelling a running task with `task.stop()`;
-- refreshing stream credentials from the task's device when necessary;
-- expiring and bounding the in-memory stream credential cache;
+- minting a fresh stream key from `tokenProvider` for every connection and reconnect;
+- checking live tasks on demand without caching keys;
 - polling without overlapping task-status requests;
 - keeping the secret API key on the server.
 
@@ -51,9 +51,10 @@ MOBILERUN_API_KEY=dr_sk_...
 The older name `MOBILERUN_CLOUD_API_KEY` is still accepted as a fallback.
 
 The example always binds to `127.0.0.1`; it cannot accidentally expose its
-unauthenticated task and stream-credential routes to the local network. Put an
-authenticated application or reverse proxy in front of it before making it
-remotely accessible.
+unauthenticated task and stream-key routes to the local network. Put an
+authenticated application with per-user device authorization in front of it before
+making it remotely accessible. Host and Origin checks protect every `/api/*`
+route for this local, single-user example; they are not user authentication.
 
 ## Run
 
@@ -64,8 +65,8 @@ bun run dev
 Open [http://localhost:3000](http://localhost:3000).
 
 The browser calls only the local `/api/runs` routes. The live WebSocket is
-opened directly against the short-lived `streamUrl`; it is not proxied through
-the example server.
+opened directly against the device `streamUrl` with a fresh single-use key; it is
+not proxied through the example server.
 
 ## API routes
 
@@ -74,6 +75,7 @@ the example server.
 | `GET /api/devices` | List available devices through `devices.list()` |
 | `POST /api/runs` | Validate a small public input contract and call `device.run()` |
 | `GET /api/runs/:taskId` | Return a narrow task status/result view |
+| `POST /api/runs/:taskId/stream-key` | Mint a single-use key for a live task (empty JSON body) |
 | `POST /api/runs/:taskId/cancel` | Call `task.stop()` |
 | `GET /api/health` | Report whether the server SDK is configured |
 
@@ -84,6 +86,24 @@ sensitive or expensive SDK options cannot be passed through from the browser.
 The server adds a fixed output schema with a short `summary` and an
 `observations` list. Keeping the schema server-side prevents the browser from
 requesting arbitrarily large or complex outputs.
+
+Start and poll responses contain metadata only, with the stream URL read from
+device metadata. The stream-key route is stateless: it retrieves the task using
+the server's API key, refuses terminal tasks or tasks without a device, and
+mints for the task's device ID. The browser cannot override that device ID.
+
+Keys have a 120-second lifetime and are minted with SDK retries and logging
+disabled. The server returns only `key` with `Cache-Control: no-store`; it never
+stores keys or includes them in polls. Mint failures log status only. The local
+sample omits `allowedOrigins` because the API's HTTP origin rule accepts
+`localhost`, while this sample also serves `127.0.0.1`. A hosted integration must
+bind keys to its configured application origin and authorize the device before
+minting. The API key and its creator role need `stream_key.create`,
+`device.stream` and `device.control` permissions.
+
+The deprecated device token and task stream URL disappear on 2027-01-31. This
+example uses the published React 0.5.0 `tokenProvider` API and SDK 6.x; migrate the
+browser and server together.
 
 ## Architecture
 
@@ -99,7 +119,6 @@ src/
 ├── server/
 │   ├── api-app.ts           # narrow Hono routes
 │   ├── mobilerun-adapter.ts # the only Mobilerun SDK adapter
-│   ├── run-session-store.ts # bounded, expiring stream credentials
 │   └── task-service.ts      # SDK-independent task orchestration
 └── shared/
     └── contracts.ts         # Zod schemas shared by both boundaries
@@ -123,5 +142,5 @@ deploying it publicly:
 - add your own user authentication and authorization;
 - associate task IDs with the authenticated user;
 - add rate limiting and request auditing;
-- replace the bounded in-memory credential store when running multiple replicas;
+- set `allowedOrigins` to the configured application origin when minting;
 - review which task options your users may control.

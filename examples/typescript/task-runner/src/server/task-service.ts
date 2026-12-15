@@ -8,10 +8,6 @@ import {
   type TaskStatus,
   type TaskView,
 } from '@/shared/contracts';
-import type {
-  RunSessionStore,
-  StreamCredentials,
-} from './run-session-store';
 
 type TaskRecord = {
   id?: string;
@@ -29,13 +25,11 @@ type DeviceRecord = {
   state?: string;
   type?: string;
   streamUrl?: string | null;
-  streamToken?: string | null;
 };
 
 type RunResult = {
   id: string;
   status: TaskStatus;
-  streamUrl?: string | null;
 };
 
 export interface TaskServiceDeps {
@@ -43,6 +37,7 @@ export interface TaskServiceDeps {
   listDevices: () => Promise<Array<DeviceRecord>>;
   retrieveTask: (taskId: string) => Promise<{ task: TaskRecord }>;
   retrieveDevice: (deviceId: string) => Promise<DeviceRecord>;
+  mintStreamKey: (deviceId: string) => Promise<{ key: string }>;
   stopTask: (taskId: string) => Promise<CancelTaskResponse>;
 }
 
@@ -50,29 +45,23 @@ export type TaskService = {
   start: (input: RunTaskRequest) => Promise<RunTaskResponse>;
   listDevices: () => Promise<Array<DeviceSummary>>;
   retrieve: (taskId: string) => Promise<TaskView>;
+  mintStreamKey: (taskId: string) => Promise<{ key: string }>;
   cancel: (taskId: string) => Promise<CancelTaskResponse>;
 };
 
-function credentialsFrom(
-  device: DeviceRecord,
-  fallbackUrl?: string | null,
-): StreamCredentials | undefined {
-  const streamUrl = device.streamUrl ?? fallbackUrl;
-  if (!streamUrl || !device.streamToken) return undefined;
-  return { streamUrl, streamToken: device.streamToken };
+function streamUnavailable(): Error {
+  return Object.assign(new Error('Start a new local run to view its stream.'), {
+    status: 409,
+  });
 }
 
 export function createTaskService(
   deps: TaskServiceDeps,
-  sessions: RunSessionStore,
 ): TaskService {
   const warnedDeviceIds = new Set<string>();
-  const resolveCredentials = async (
-    deviceId: string,
-    fallbackUrl?: string | null,
-  ): Promise<StreamCredentials | undefined> => {
+  const resolveUrl = async (deviceId: string): Promise<string | undefined> => {
     try {
-      return credentialsFrom(await deps.retrieveDevice(deviceId), fallbackUrl);
+      return (await deps.retrieveDevice(deviceId)).streamUrl || undefined;
     } catch {
       return undefined;
     }
@@ -81,16 +70,14 @@ export function createTaskService(
   return {
     async start(input) {
       const result = await deps.runTask(input);
-      const credentials = await resolveCredentials(
-        input.deviceId,
-        result.streamUrl,
-      );
-      if (credentials) sessions.set(result.id, credentials);
-
+      if (isTerminalStatus(result.status)) {
+        return { id: result.id, status: result.status };
+      }
+      const streamUrl = await resolveUrl(input.deviceId);
       return {
         id: result.id,
         status: result.status,
-        ...(credentials ?? {}),
+        ...(streamUrl ? { streamUrl } : {}),
       };
     },
 
@@ -115,17 +102,9 @@ export function createTaskService(
       const { task } = await deps.retrieveTask(taskId);
       const status = task.status ?? 'created';
 
-      if (isTerminalStatus(status)) {
-        sessions.delete(taskId);
-      }
-
-      let credentials = isTerminalStatus(status)
-        ? undefined
-        : sessions.get(taskId);
-      if (!credentials && task.deviceId && !isTerminalStatus(status)) {
-        credentials = await resolveCredentials(task.deviceId);
-        if (credentials) sessions.set(taskId, credentials);
-      }
+      const streamUrl = !isTerminalStatus(status) && task.deviceId
+        ? await resolveUrl(task.deviceId)
+        : undefined;
 
       return {
         id: task.id ?? taskId,
@@ -134,11 +113,21 @@ export function createTaskService(
         steps: task.steps ?? null,
         output: task.output ?? null,
         finishedAt: task.finishedAt ?? null,
-        ...(credentials ?? {}),
+        ...(streamUrl ? { streamUrl } : {}),
       };
     },
 
-    cancel(taskId) {
+    async mintStreamKey(taskId) {
+      const { task } = await deps.retrieveTask(taskId);
+      if (isTerminalStatus(task.status ?? 'created') || !task.deviceId) {
+        throw streamUnavailable();
+      }
+      const result = await deps.mintStreamKey(task.deviceId);
+      if (!result.key.trim()) throw streamUnavailable();
+      return { key: result.key };
+    },
+
+    async cancel(taskId) {
       return deps.stopTask(taskId);
     },
   };

@@ -5,6 +5,7 @@ import {
   deviceListResponseSchema,
   runTaskResponseSchema,
   taskViewSchema,
+  streamKeyResponseSchema,
   type CancelTaskResponse,
   type DeviceSummary,
   type RunTaskRequest,
@@ -81,6 +82,19 @@ export const taskRunnerApi = {
         signal,
       },
     );
+  },
+
+  async mintStreamKey(taskId: string): Promise<string> {
+    const { key } = await request(
+      `/api/runs/${encodeURIComponent(taskId)}/stream-key`,
+      streamKeyResponseSchema,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      },
+    );
+    return key;
   },
 
   cancel(taskId: string, signal?: AbortSignal): Promise<CancelTaskResponse> {

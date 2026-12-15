@@ -6,11 +6,13 @@ import {
   runTaskRequestSchema,
   runTaskResponseSchema,
   taskViewSchema,
+  streamKeyResponseSchema,
 } from '@/shared/contracts';
 import type { TaskService } from './task-service';
 
 type AppOptions = {
   service: TaskService | null;
+  port?: number;
 };
 
 const taskIdSchema = z.uuid();
@@ -56,8 +58,21 @@ function parseTaskId(value: string): string | Response {
       );
 }
 
-export function createApiApp({ service }: AppOptions): Hono {
+export function createApiApp({ service, port = 3_000 }: AppOptions): Hono {
   const app = new Hono();
+
+  // Same local-only boundary as the React example; hosting requires real auth.
+  app.use('/api/*', async (context, next) => {
+    const host = context.req.header('Host');
+    const allowedHosts = [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`];
+    const origin = context.req.header('Origin');
+    const isLoopbackHost = host !== undefined && allowedHosts.includes(host);
+    const isSameOrigin = origin === undefined || origin === `http://${host}`;
+    if (!isLoopbackHost || !isSameOrigin) {
+      return jsonResponse({ error: 'forbidden', message: 'Local requests only.' }, 403);
+    }
+    await next();
+  });
 
   app.get('/api/health', (context) =>
     context.json(
@@ -139,6 +154,31 @@ export function createApiApp({ service }: AppOptions): Hono {
         },
         upstreamStatus(error),
       );
+    }
+  });
+
+  app.post('/api/runs/:taskId/stream-key', async (context) => {
+    if (!service) return missingApiKeyResponse();
+    const taskId = parseTaskId(context.req.param('taskId'));
+    if (taskId instanceof Response) return taskId;
+    if (!context.req.header('Origin')) {
+      return jsonResponse({ error: 'forbidden', message: 'Local requests only.' }, 403);
+    }
+    if (!context.req.header('Content-Type')?.startsWith('application/json')) {
+      return jsonResponse({ error: 'invalid_request', message: 'Use JSON Content-Type.' }, 400);
+    }
+    try {
+      return jsonResponse(
+        streamKeyResponseSchema.parse(await service.mintStreamKey(taskId)),
+        201,
+      );
+    } catch (error) {
+      const status = upstreamStatus(error);
+      console.error('stream key mint failed', status);
+      return jsonResponse({
+        error: 'stream_key_unavailable',
+        message: 'The stream is unavailable. Try again or start a new local run.',
+      }, status);
     }
   });
 

@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from 'bun:test';
-import type { TaskGetStatusResponse } from '@mobilerun/sdk/resources/tasks/tasks';
+import type { DeviceRetrieveResponse } from '@mobilerun/sdk/resources/devices/devices';
+import type { TaskGetStatusResponse, TaskRunResponse } from '@mobilerun/sdk/resources/tasks/tasks';
 import { taskStatusSchema } from '@/shared/contracts';
-import { createRunSessionStore } from './run-session-store';
 import {
   createTaskService,
   type TaskServiceDeps,
@@ -17,7 +17,6 @@ function createDeps(
     runTask: async () => ({
       id: TASK_ID,
       status: 'created',
-      streamUrl: 'wss://stream.example/device',
     }),
     listDevices: async () => [
       {
@@ -40,92 +39,18 @@ function createDeps(
     }),
     retrieveDevice: async () => ({
       streamUrl: 'wss://stream.example/device',
-      streamToken: 'refreshed-stream-token',
     }),
+    mintStreamKey: async () => ({ key: 'fresh-key' }),
     stopTask: async () => ({ cancelled: true }),
     ...overrides,
   };
 }
 
 function createService(overrides: Partial<TaskServiceDeps> = {}) {
-  return createTaskService(createDeps(overrides), createRunSessionStore());
+  return createTaskService(createDeps(overrides));
 }
 
 describe('task service', () => {
-  test('starts a task and returns scoped stream credentials', async () => {
-    const result = await createService().start({
-      task: 'Open Settings',
-      deviceId: DEVICE_ID,
-      maxSteps: 30,
-    });
-
-    expect(result).toEqual({
-      id: TASK_ID,
-      status: 'created',
-      streamUrl: 'wss://stream.example/device',
-      streamToken: 'refreshed-stream-token',
-    });
-  });
-
-  test('returns a narrow task view without SDK-only fields', async () => {
-    const task = await createService().retrieve(TASK_ID);
-
-    expect(task).toEqual({
-      id: TASK_ID,
-      status: 'running',
-      succeeded: null,
-      steps: 3,
-      output: null,
-      finishedAt: null,
-      streamUrl: 'wss://stream.example/device',
-      streamToken: 'refreshed-stream-token',
-    });
-    expect('userId' in task).toBe(false);
-    expect('trajectory' in task).toBe(false);
-  });
-
-  test('keeps task status when stream credential refresh fails', async () => {
-    const service = createService({
-      retrieveDevice: async () => {
-        throw new Error('temporary device lookup failure');
-      },
-    });
-
-    const task = await service.retrieve(TASK_ID);
-
-    expect(task.status).toBe('running');
-    expect(task.steps).toBe(3);
-    expect(task.streamUrl).toBeUndefined();
-    expect(task.streamToken).toBeUndefined();
-  });
-
-  test('does not refresh or expose credentials for terminal tasks', async () => {
-    let deviceCalls = 0;
-    const service = createService({
-      retrieveTask: async () => ({
-        task: {
-          id: TASK_ID,
-          deviceId: DEVICE_ID,
-          status: 'completed',
-          succeeded: true,
-        },
-      }),
-      retrieveDevice: async () => {
-        deviceCalls += 1;
-        return {
-          streamUrl: 'wss://stream.example/device',
-          streamToken: 'must-not-leak',
-        };
-      },
-    });
-
-    const task = await service.retrieve(TASK_ID);
-
-    expect(task.status).toBe('completed');
-    expect(task.streamToken).toBeUndefined();
-    expect(deviceCalls).toBe(0);
-  });
-
   test.each(['', undefined])('lists devices with name %p', async (name) => {
     const service = createService({
       listDevices: async () => [{
@@ -170,15 +95,23 @@ describe('task service', () => {
 
   test('passes cancellation to the SDK adapter', async () => {
     const cancelled: Array<string> = [];
-    const service = createService({
+    const service = createTaskService(createDeps({
       stopTask: async (taskId) => {
         cancelled.push(taskId);
         return { cancelled: true };
       },
-    });
+    }));
 
     await expect(service.cancel(TASK_ID)).resolves.toEqual({ cancelled: true });
     expect(cancelled).toEqual([TASK_ID]);
+  });
+
+  test('passes cancellation failures through unchanged', async () => {
+    const stopError = new Error('Stop temporarily unavailable');
+    const service = createService({
+      stopTask: async () => { throw stopError; },
+    });
+    await expect(service.cancel(TASK_ID)).rejects.toBe(stopError);
   });
 
   test('parses every SDK task status and rejects unsupported statuses', () => {
@@ -198,4 +131,88 @@ describe('task service', () => {
     }
     expect(taskStatusSchema.safeParse('paused').success).toBe(false);
   });
+
+  test.each([
+    { label: 'new', device: { streamUrl: 'wss://stream.example/device' } satisfies Pick<DeviceRetrieveResponse, 'streamUrl'>, run: { id: TASK_ID, status: 'created' as const } satisfies TaskRunResponse },
+    // Historical API responses: both deprecated fields must be ignored.
+    { label: 'old', device: { streamUrl: 'wss://stream.example/device', streamToken: 'obsolete' } satisfies Pick<DeviceRetrieveResponse, 'streamUrl' | 'streamToken'>, run: { id: TASK_ID, status: 'created' as const, streamUrl: 'wss://wrong.example/task' } satisfies TaskRunResponse },
+  ])('returns device metadata only for $label responses', async ({ device, run }) => {
+    const minted: string[] = [];
+    const service = createService({
+      runTask: async () => run,
+      retrieveDevice: async () => device,
+      mintStreamKey: async (id) => { minted.push(id); return { key: 'unused' }; },
+    });
+    expect(await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 }))
+      .toEqual({ id: TASK_ID, status: 'created', streamUrl: 'wss://stream.example/device' });
+    expect(await service.retrieve(TASK_ID)).toEqual({
+      id: TASK_ID, status: 'running', succeeded: null, steps: 3,
+      output: null, finishedAt: null, streamUrl: 'wss://stream.example/device',
+    });
+    expect(minted).toEqual([]);
+  });
+
+  test('refreshes delayed device metadata after a temporary failure', async () => {
+    let lookup = async (): Promise<Pick<DeviceRetrieveResponse, 'streamUrl'>> => {
+      throw new Error('Device metadata is temporarily unavailable');
+    };
+    const devices: string[] = [];
+    const service = createService({
+      runTask: async () => ({ id: TASK_ID, status: 'created', streamUrl: 'wss://wrong.example/task' } satisfies TaskRunResponse),
+      retrieveDevice: async (id) => { devices.push(id); return lookup(); },
+    });
+    expect(await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 }))
+      .toEqual({ id: TASK_ID, status: 'created' });
+    lookup = async () => ({ streamUrl: 'wss://stream.example/device' });
+    expect((await service.retrieve(TASK_ID)).streamUrl).toBe('wss://stream.example/device');
+    expect(devices).toEqual([DEVICE_ID, DEVICE_ID]);
+  });
+
+  test('mints separate keys for concurrent attempts using the retrieved task device', async () => {
+    const devices: string[] = [];
+    const tasks: string[] = [];
+    const service = createService({
+      retrieveTask: async (id) => {
+        tasks.push(id);
+        return { task: { deviceId: DEVICE_ID, status: 'running' } };
+      },
+      mintStreamKey: async (id) => {
+        devices.push(id);
+        return { key: `fresh-${devices.length}` };
+      },
+    });
+    expect(await Promise.all([service.mintStreamKey(TASK_ID), service.mintStreamKey(TASK_ID)]))
+      .toEqual([{ key: 'fresh-1' }, { key: 'fresh-2' }]);
+    expect(tasks).toEqual([TASK_ID, TASK_ID]);
+    expect(devices).toEqual([DEVICE_ID, DEVICE_ID]);
+  });
+
+  test.each([
+    { label: 'completed', task: { deviceId: DEVICE_ID, status: 'completed' as const } },
+    { label: 'failed', task: { deviceId: DEVICE_ID, status: 'failed' as const } },
+    { label: 'cancelled', task: { deviceId: DEVICE_ID, status: 'cancelled' as const } },
+    { label: 'without device', task: { status: 'running' as const } },
+  ])('refuses a task $label before minting', async ({ task }) => {
+    const minted: string[] = [];
+    const service = createService({
+      retrieveTask: async () => ({ task }),
+      mintStreamKey: async (id) => { minted.push(id); return { key: 'must-not-mint' }; },
+    });
+    await expect(service.mintStreamKey(TASK_ID)).rejects.toMatchObject({ status: 409 });
+    expect(minted).toEqual([]);
+  });
+
+  test('omits stream metadata when polling a terminal task', async () => {
+    const service = createService({
+      retrieveTask: async () => ({ task: { deviceId: DEVICE_ID, status: 'cancelled' } }),
+    });
+    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
+  });
+
+  test('rejects blank keys instead of exposing credentials', async () => {
+    const service = createService({ mintStreamKey: async () => ({ key: '  ' }) });
+    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow();
+  });
+
 });
