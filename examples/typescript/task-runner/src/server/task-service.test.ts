@@ -2,7 +2,6 @@ import { describe, expect, spyOn, test } from 'bun:test';
 import type { DeviceRetrieveResponse } from '@mobilerun/sdk/resources/devices/devices';
 import type { TaskGetStatusResponse, TaskRunResponse } from '@mobilerun/sdk/resources/tasks/tasks';
 import { taskStatusSchema } from '@/shared/contracts';
-import { createRunSessionStore, type RunSessionStore } from './run-session-store';
 import {
   createTaskService,
   type TaskServiceDeps,
@@ -48,7 +47,7 @@ function createDeps(
 }
 
 function createService(overrides: Partial<TaskServiceDeps> = {}) {
-  return createTaskService(createDeps(overrides), createRunSessionStore());
+  return createTaskService(createDeps(overrides));
 }
 
 describe('task service', () => {
@@ -96,60 +95,23 @@ describe('task service', () => {
 
   test('passes cancellation to the SDK adapter', async () => {
     const cancelled: Array<string> = [];
-    const sessions = createRunSessionStore();
-    sessions.set(TASK_ID, { bindingId: 'binding-1', deviceId: DEVICE_ID });
     const service = createTaskService(createDeps({
       stopTask: async (taskId) => {
         cancelled.push(taskId);
         return { cancelled: true };
       },
-    }), sessions);
+    }));
 
     await expect(service.cancel(TASK_ID)).resolves.toEqual({ cancelled: true });
     expect(cancelled).toEqual([TASK_ID]);
-    expect(sessions.get(TASK_ID)).toBeUndefined();
   });
 
-  test('mints with a copying store', async () => {
-    const backing = createRunSessionStore();
-    const sessions: RunSessionStore = {
-      ...backing,
-      get: (taskId) => structuredClone(backing.get(taskId)),
-    };
-    const service = createTaskService(createDeps(), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    expect(sessions.get(TASK_ID)?.streamUrl).toBe('wss://stream.example/device');
-    expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
-  });
-
-  test('refuses a binding replaced during mint', async () => {
-    const sessions = createRunSessionStore();
-    const mintStarted = Promise.withResolvers<void>();
-    const mintResult = Promise.withResolvers<{ key: string }>();
-    const pendingService = createTaskService(createDeps({
-      mintStreamKey: () => { mintStarted.resolve(); return mintResult.promise; },
-    }), sessions);
-    await pendingService.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    const pending = pendingService.mintStreamKey(TASK_ID);
-    await mintStarted.promise;
-    const replacement = { bindingId: 'replacement', deviceId: DEVICE_ID };
-    sessions.set(TASK_ID, replacement);
-    mintResult.resolve({ key: 'stale-key' });
-    await expect(pending).rejects.toThrow('Start a new local run');
-    expect(sessions.get(TASK_ID)).toEqual(replacement);
-  });
-
-  test('restores a binding after cancellation fails so mint can retry', async () => {
-    const sessions = createRunSessionStore();
+  test('passes cancellation failures through unchanged', async () => {
     const stopError = new Error('Stop temporarily unavailable');
-    const service = createTaskService(createDeps({
+    const service = createService({
       stopTask: async () => { throw stopError; },
-    }), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    const binding = sessions.get(TASK_ID);
+    });
     await expect(service.cancel(TASK_ID)).rejects.toBe(stopError);
-    expect(sessions.get(TASK_ID)).toEqual(binding);
-    expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
   });
 
   test('parses every SDK task status and rejects unsupported statuses', () => {
@@ -206,103 +168,45 @@ describe('task service', () => {
     expect(devices).toEqual([DEVICE_ID, DEVICE_ID]);
   });
 
-  test('polling an unknown run cannot create a stream binding', async () => {
-    const sessions = createRunSessionStore();
-    const service = createTaskService(createDeps(), sessions);
-    expect(await service.retrieve(TASK_ID)).toEqual({
-      id: TASK_ID, status: 'running', succeeded: null, steps: 3, output: null, finishedAt: null,
-    });
-    expect(sessions.get(TASK_ID)).toBeUndefined();
-    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow();
-  });
-
-  test('mints separate keys for concurrent connection attempts on the selected device', async () => {
+  test('mints separate keys for concurrent attempts using the retrieved task device', async () => {
     const devices: string[] = [];
-    const sessions = createRunSessionStore();
-    const service = createTaskService(createDeps({ mintStreamKey: async (id) => {
-      devices.push(id);
-      return { key: `fresh-${devices.length}` };
-    } }), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+    const tasks: string[] = [];
+    const service = createService({
+      retrieveTask: async (id) => {
+        tasks.push(id);
+        return { task: { deviceId: DEVICE_ID, status: 'running' } };
+      },
+      mintStreamKey: async (id) => {
+        devices.push(id);
+        return { key: `fresh-${devices.length}` };
+      },
+    });
     expect(await Promise.all([service.mintStreamKey(TASK_ID), service.mintStreamKey(TASK_ID)]))
       .toEqual([{ key: 'fresh-1' }, { key: 'fresh-2' }]);
+    expect(tasks).toEqual([TASK_ID, TASK_ID]);
     expect(devices).toEqual([DEVICE_ID, DEVICE_ID]);
-    expect(sessions.get(TASK_ID)).toEqual({ bindingId: expect.any(String), deviceId: DEVICE_ID, streamUrl: 'wss://stream.example/device' });
   });
 
   test.each([
-    { label: 'terminal', task: { deviceId: DEVICE_ID, status: 'completed' as const } },
-    { label: 'mismatched device', task: { deviceId: '4fc4bc67-8d14-4d24-8727-ff9b1df09cb2', status: 'running' as const } },
-  ])('refuses $label runs before minting and removes their binding', async ({ task }) => {
+    { label: 'completed', task: { deviceId: DEVICE_ID, status: 'completed' as const } },
+    { label: 'failed', task: { deviceId: DEVICE_ID, status: 'failed' as const } },
+    { label: 'cancelled', task: { deviceId: DEVICE_ID, status: 'cancelled' as const } },
+    { label: 'without device', task: { status: 'running' as const } },
+  ])('refuses a task $label before minting', async ({ task }) => {
     const minted: string[] = [];
-    const sessions = createRunSessionStore();
-    const service = createTaskService(createDeps({
+    const service = createService({
       retrieveTask: async () => ({ task }),
       mintStreamKey: async (id) => { minted.push(id); return { key: 'must-not-mint' }; },
-    }), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow();
+    });
+    await expect(service.mintStreamKey(TASK_ID)).rejects.toMatchObject({ status: 409 });
     expect(minted).toEqual([]);
-    expect(sessions.get(TASK_ID)).toBeUndefined();
-    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
   });
 
-  test('clears terminal bindings when polling before another connection', async () => {
-    const sessions = createRunSessionStore();
-    const service = createTaskService(createDeps({ retrieveTask: async () => ({ task: {
-      deviceId: DEVICE_ID, status: 'cancelled',
-    } }) }), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
+  test('omits stream metadata when polling a terminal task', async () => {
+    const service = createService({
+      retrieveTask: async () => ({ task: { deviceId: DEVICE_ID, status: 'cancelled' } }),
+    });
     expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
-    expect(sessions.get(TASK_ID)).toBeUndefined();
-  });
-
-  test('polls without a device URL expire at the original binding deadline', async () => {
-    let now = 0;
-    const sessions = createRunSessionStore({ ttlMs: 100, now: () => now });
-    const service = createTaskService(createDeps({ retrieveDevice: async () => ({}) }), sessions);
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    now = 50;
-    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
-    now = 99;
-    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
-    now = 100;
-    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
-    expect(sessions.get(TASK_ID)).toBeUndefined();
-    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow('Start a new local run');
-  });
-
-  test('expired bindings stay expired through polls and require a new run', async () => {
-    let now = 0;
-    const service = createTaskService(createDeps(), createRunSessionStore({ ttlMs: 100, now: () => now }));
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    now = 100;
-    expect((await service.retrieve(TASK_ID)).streamUrl).toBeUndefined();
-    await expect(service.mintStreamKey(TASK_ID)).rejects.toThrow();
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    expect(await service.mintStreamKey(TASK_ID)).toEqual({ key: 'fresh-key' });
-  });
-
-  test.each(['cancel', 'terminal', 'expiry'] as const)('discards a key when %s happens during mint', async (ending) => {
-    let now = 0;
-    let taskStatus: 'running' | 'completed' = 'running';
-    const started = Promise.withResolvers<void>();
-    const minted = Promise.withResolvers<{ key: string }>();
-    const service = createTaskService(createDeps({
-      retrieveTask: async () => ({ task: { deviceId: DEVICE_ID, status: taskStatus } }),
-      mintStreamKey: () => { started.resolve(); return minted.promise; },
-    }), createRunSessionStore({ ttlMs: 100, now: () => now }));
-    await service.start({ task: 'Open Settings', deviceId: DEVICE_ID, maxSteps: 30 });
-    const pending = service.mintStreamKey(TASK_ID);
-    await started.promise;
-    const end = {
-      cancel: () => service.cancel(TASK_ID),
-      terminal: () => { taskStatus = 'completed'; },
-      expiry: () => { now = 100; },
-    };
-    await end[ending]();
-    minted.resolve({ key: 'late-key' });
-    await expect(pending).rejects.toThrow('Start a new local run');
   });
 
   test('rejects blank keys instead of exposing credentials', async () => {

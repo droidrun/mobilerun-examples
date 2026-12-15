@@ -3,7 +3,6 @@ import index from '../index.html';
 import { createApiApp } from './server/api-app';
 import { readServerConfig } from './server/config';
 import { createMobilerunTaskDeps } from './server/mobilerun-adapter';
-import { createRunSessionStore } from './server/run-session-store';
 import { createTaskService } from './server/task-service';
 
 const config = readServerConfig(process.env);
@@ -16,7 +15,6 @@ const service = config.apiKey
           ...(config.apiUrl ? { baseURL: config.apiUrl } : {}),
         }),
       ),
-      createRunSessionStore(),
     )
   : null;
 const app = createApiApp({ service, port: config.port });

@@ -19,7 +19,7 @@ browser ──same-origin HTTP──▶ Bun + Hono ──@mobilerun/sdk──▶
 - polling a narrow server endpoint for task status and structured output;
 - cancelling a running task with `task.stop()`;
 - minting a fresh stream key from `tokenProvider` for every connection and reconnect;
-- expiring and bounding local run-to-device bindings without caching keys;
+- checking live tasks on demand without caching keys;
 - polling without overlapping task-status requests;
 - keeping the secret API key on the server.
 
@@ -75,7 +75,7 @@ not proxied through the example server.
 | `GET /api/devices` | List available devices through `devices.list()` |
 | `POST /api/runs` | Validate a small public input contract and call `device.run()` |
 | `GET /api/runs/:taskId` | Return a narrow task status/result view |
-| `POST /api/runs/:taskId/stream-key` | Mint a single-use key for a known live local run (empty JSON body) |
+| `POST /api/runs/:taskId/stream-key` | Mint a single-use key for a live task (empty JSON body) |
 | `POST /api/runs/:taskId/cancel` | Call `task.stop()` |
 | `GET /api/health` | Report whether the server SDK is configured |
 
@@ -87,12 +87,10 @@ The server adds a fixed output schema with a short `summary` and an
 `observations` list. Keeping the schema server-side prevents the browser from
 requesting arbitrarily large or complex outputs.
 
-Start and poll responses contain metadata only. The server binds a run to the
-selected device only after starting it locally. Before minting, it checks that
-the task still runs on that device; the browser cannot override the device ID.
-Bindings expire after 30 minutes and clear on terminal status or cancellation.
-A lost, expired or unknown binding requires a new run, including after a server
-restart. Polling an arbitrary task ID cannot create a binding.
+Start and poll responses contain metadata only, with the stream URL read from
+device metadata. The stream-key route is stateless: it retrieves the task using
+the server's API key, refuses terminal tasks or tasks without a device, and
+mints for the task's device ID. The browser cannot override that device ID.
 
 Keys have a 120-second lifetime and are minted with SDK retries and logging
 disabled. The server returns only `key` with `Cache-Control: no-store`; it never
@@ -121,7 +119,6 @@ src/
 ├── server/
 │   ├── api-app.ts           # narrow Hono routes
 │   ├── mobilerun-adapter.ts # the only Mobilerun SDK adapter
-│   ├── run-session-store.ts # bounded, expiring run-to-device bindings
 │   └── task-service.ts      # SDK-independent task orchestration
 └── shared/
     └── contracts.ts         # Zod schemas shared by both boundaries
@@ -145,5 +142,5 @@ deploying it publicly:
 - add your own user authentication and authorization;
 - associate task IDs with the authenticated user;
 - add rate limiting and request auditing;
-- replace the bounded in-memory run binding store when running multiple replicas;
+- set `allowedOrigins` to the configured application origin when minting;
 - review which task options your users may control.

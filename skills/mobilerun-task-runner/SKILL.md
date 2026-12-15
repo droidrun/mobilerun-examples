@@ -25,10 +25,10 @@ task lifecycle when adapting it.
    `sdk.tasks.fromId(taskId).refresh()`, and `task.stop()`. Keep SDK calls
    behind a server adapter. Keep validation and public response
    schemas independent from SDK response types.
-4. Implement the run lifecycle: list eligible devices, start a task, bind its
-   ID to the selected device, expose device URL metadata, poll status serially,
-   and clear the binding on terminal status or cancellation. Mint a fresh key
-   through the run's `tokenProvider` for each connection, including reconnects.
+4. Implement the run lifecycle: list eligible devices, start a task, expose
+   device URL metadata, poll status serially, and support cancellation. Mint a
+   fresh key through the run's `tokenProvider` for each connection, including
+   reconnects.
 5. For offline work, run tests, typechecking, and the production build. Do not
    start a real task.
 6. Only when the user explicitly requests live verification, use a valid key
@@ -47,19 +47,15 @@ task lifecycle when adapting it.
 - Return only the fields the UI needs. Convert upstream failures to stable,
   non-secret error responses. Set SDK `logLevel: 'off'` for the client that
   mints keys; mint failures log status only, never error objects or bodies.
-- Store only a bounded, expiring run-to-device binding and optional device
-  `streamUrl`. Create the binding only after starting a run locally. Polls may
-  refresh a missing device URL, but cannot create or renew a binding. Expired,
-  missing or lost bindings require a new run, including after server restart.
 - Return metadata only from start and poll routes. Ignore deprecated device
   credentials and task stream URLs; they disappear on 2027-01-31. Never cache,
   persist or log keys, or fall back to deprecated fields.
 - Mint via JSON `POST /api/runs/:taskId/stream-key` with an empty object, using
   `sdk.streamTokens.create({ deviceId, ttlSeconds: 120 }, { maxRetries: 0,
-  timeout: 10_000 })`. Resolve the device ID from the local binding, never from
-  browser input. Before minting and before returning the key, check that the
-  binding is live and the current nonterminal task still uses that device.
-  Reject blank, failed, timed-out or stale results. Return only `key` with
+  timeout: 10_000 })`. Retrieve the task with the server's API key and resolve
+  the device ID from that task, never from browser input. Refuse terminal tasks
+  and tasks without a device. This lookup is stateless; no local run store is
+  needed. Reject blank, failed or timed-out results. Return only `key` with
   `Cache-Control: no-store`; no key is minted by starting or polling a task.
 - Give `DeviceStream` a provider scoped to the current run and remount it by
   run ID. Keep `hideNavigation` with the example's existing navigation controls.
@@ -88,7 +84,6 @@ Preserve the example's responsibility split:
   options;
 - `src/server/task-service.ts`: SDK-independent orchestration and narrow task
   views;
-- `src/server/run-session-store.ts`: bounded, expiring run-to-device bindings;
 - `src/server/api-app.ts`: validation, safe HTTP responses, and route surface;
 - `src/shared/contracts.ts`: schemas shared across the trust boundary;
 - `src/client/api-client.ts`: same-origin HTTP transport;

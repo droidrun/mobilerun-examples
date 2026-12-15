@@ -94,6 +94,7 @@ describe('API contracts', () => {
   });
 
   test.each([
+    { label: 'foreign Origin', headers: new Headers({ Origin: 'https://attacker.example', 'Content-Type': 'application/json' }), status: 403 },
     { label: 'missing Origin', headers: new Headers({ 'Content-Type': 'application/json' }), status: 403 },
     { label: 'non-JSON Content-Type', headers: new Headers({ Origin: 'http://localhost:3000', 'Content-Type': 'text/plain' }), status: 400 },
   ])('refuses mint with $label', async ({ headers, status }) => {
@@ -113,7 +114,9 @@ describe('API contracts', () => {
   test.each([401, 403, 409, 422, 503])('sanitizes mint errors and logs only status %s', async (status) => {
     const log = spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const app = createApiApp({ service: createService({ mintStreamKey: async () => {
+      const tasks: string[] = [];
+      const app = createApiApp({ service: createService({ mintStreamKey: async (id) => {
+        tasks.push(id);
         throw Object.assign(new Error('private upstream body'), { status });
       } }) });
       const response = await localRequest(app, `/api/runs/${TASK_ID}/stream-key`, {
@@ -124,6 +127,7 @@ describe('API contracts', () => {
         error: 'stream_key_unavailable', message: 'The stream is unavailable. Try again or start a new local run.',
       });
       expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(tasks).toEqual([TASK_ID]);
       expect(log.mock.calls).toEqual([['stream key mint failed', status]]);
     } finally { log.mockRestore(); }
   });

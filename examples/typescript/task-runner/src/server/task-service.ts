@@ -8,10 +8,6 @@ import {
   type TaskStatus,
   type TaskView,
 } from '@/shared/contracts';
-import type {
-  RunSessionStore,
-  RunBinding,
-} from './run-session-store';
 
 type TaskRecord = {
   id?: string;
@@ -61,7 +57,6 @@ function streamUnavailable(): Error {
 
 export function createTaskService(
   deps: TaskServiceDeps,
-  sessions: RunSessionStore,
 ): TaskService {
   const warnedDeviceIds = new Set<string>();
   const resolveUrl = async (deviceId: string): Promise<string | undefined> => {
@@ -72,50 +67,17 @@ export function createTaskService(
     }
   };
 
-  const isCurrent = (taskId: string, binding: RunBinding): boolean =>
-    sessions.get(taskId)?.bindingId === binding.bindingId;
-
-  const attachStreamUrl = async (taskId: string, binding: RunBinding): Promise<RunBinding> => {
-    const streamUrl = await resolveUrl(binding.deviceId);
-    if (streamUrl && isCurrent(taskId, binding)) {
-      binding = { ...binding, streamUrl };
-      sessions.set(taskId, binding);
-    }
-    return binding;
-  };
-
-  const currentBinding = (taskId: string, task: TaskRecord): RunBinding | undefined => {
-    const binding = sessions.get(taskId);
-    if (binding && (isTerminalStatus(task.status ?? 'created') || task.deviceId !== binding.deviceId)) {
-      sessions.delete(taskId);
-      return undefined;
-    }
-    return binding;
-  };
-
-  const liveBinding = async (taskId: string): Promise<RunBinding> => {
-    const binding = sessions.get(taskId);
-    if (!binding) throw streamUnavailable();
-    const { task } = await deps.retrieveTask(taskId);
-    if (!isCurrent(taskId, binding)) throw streamUnavailable();
-    if (!currentBinding(taskId, task)) throw streamUnavailable();
-    return binding;
-  };
-
   return {
     async start(input) {
       const result = await deps.runTask(input);
       if (isTerminalStatus(result.status)) {
         return { id: result.id, status: result.status };
       }
-      let binding: RunBinding = { bindingId: crypto.randomUUID(), deviceId: input.deviceId };
-      sessions.set(result.id, binding);
-      binding = await attachStreamUrl(result.id, binding);
-
+      const streamUrl = await resolveUrl(input.deviceId);
       return {
         id: result.id,
         status: result.status,
-        ...(isCurrent(result.id, binding) && binding.streamUrl ? { streamUrl: binding.streamUrl } : {}),
+        ...(streamUrl ? { streamUrl } : {}),
       };
     },
 
@@ -140,10 +102,9 @@ export function createTaskService(
       const { task } = await deps.retrieveTask(taskId);
       const status = task.status ?? 'created';
 
-      let binding = currentBinding(taskId, task);
-      if (binding && !binding.streamUrl) {
-        binding = await attachStreamUrl(taskId, binding);
-      }
+      const streamUrl = !isTerminalStatus(status) && task.deviceId
+        ? await resolveUrl(task.deviceId)
+        : undefined;
 
       return {
         id: task.id ?? taskId,
@@ -152,30 +113,22 @@ export function createTaskService(
         steps: task.steps ?? null,
         output: task.output ?? null,
         finishedAt: task.finishedAt ?? null,
-        ...(binding && isCurrent(taskId, binding) && binding.streamUrl
-          ? { streamUrl: binding.streamUrl }
-          : {}),
+        ...(streamUrl ? { streamUrl } : {}),
       };
     },
 
     async mintStreamKey(taskId) {
-      const binding = await liveBinding(taskId);
-      const result = await deps.mintStreamKey(binding.deviceId);
-      if ((await liveBinding(taskId)).bindingId !== binding.bindingId || !result.key.trim()) {
+      const { task } = await deps.retrieveTask(taskId);
+      if (isTerminalStatus(task.status ?? 'created') || !task.deviceId) {
         throw streamUnavailable();
       }
+      const result = await deps.mintStreamKey(task.deviceId);
+      if (!result.key.trim()) throw streamUnavailable();
       return { key: result.key };
     },
 
     async cancel(taskId) {
-      const binding = sessions.get(taskId);
-      sessions.delete(taskId);
-      try {
-        return await deps.stopTask(taskId);
-      } catch (error) {
-        if (binding && !sessions.get(taskId)) sessions.set(taskId, binding);
-        throw error;
-      }
+      return deps.stopTask(taskId);
     },
   };
 }
